@@ -1,0 +1,114 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function authEmail() {
+      return request.auth.token.email;
+    }
+
+    function isBootstrapSuperAdmin() {
+      return signedIn() && authEmail() == 'lusithabeysinghe123@gmail.com';
+    }
+
+    // Short term: bootstrap super admin can manage platform scope.
+    // Long term: move to custom claims (e.g. request.auth.token.super_admin == true).
+    function isPlatformAdmin() {
+      return isBootstrapSuperAdmin();
+    }
+
+    function memberDocId(businessId, email) {
+      return businessId + '__' + email;
+    }
+
+    function isBusinessOwner(businessId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/businesses/$(businessId))
+        && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerEmail == authEmail();
+    }
+
+    function hasBusinessMembership(businessId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/businessMembers/$(memberDocId(businessId, authEmail())));
+    }
+
+    function isBusinessAdminOrOwner(businessId) {
+      return isBusinessOwner(businessId)
+        || (
+          hasBusinessMembership(businessId)
+          && (
+            get(/databases/$(database)/documents/businessMembers/$(memberDocId(businessId, authEmail()))).data.role == 'owner'
+            || get(/databases/$(database)/documents/businessMembers/$(memberDocId(businessId, authEmail()))).data.role == 'admin'
+          )
+        );
+    }
+
+    match /platformAdmins/{adminId} {
+      allow read, list: if isPlatformAdmin();
+      allow create, update, delete: if isPlatformAdmin();
+    }
+
+    match /platformAuditLogs/{logId} {
+      allow read, list: if isPlatformAdmin();
+      allow create: if isPlatformAdmin();
+      allow update, delete: if false;
+    }
+
+    match /platformSupportNotes/{noteId} {
+      allow read, list: if isPlatformAdmin();
+      allow create, update: if isPlatformAdmin();
+      allow delete: if false;
+    }
+
+    match /businesses/{businessId} {
+      allow read, list: if isPlatformAdmin()
+        || (signedIn() && resource.data.ownerEmail == authEmail())
+        || isBusinessAdminOrOwner(businessId);
+
+      // Portal provisioning remains platform-owned.
+      allow create, delete: if isPlatformAdmin();
+
+      // Business operators can update operational details but not portal-level controls.
+      allow update: if isPlatformAdmin()
+        || (
+          isBusinessAdminOrOwner(businessId)
+          && request.resource.data.slug == resource.data.slug
+          && request.resource.data.ownerEmail == resource.data.ownerEmail
+          && request.resource.data.plan == resource.data.plan
+          && request.resource.data.features == resource.data.features
+          && request.resource.data.createdBy == resource.data.createdBy
+          && request.resource.data.createdAt == resource.data.createdAt
+        );
+    }
+
+    match /businessMembers/{memberId} {
+      allow read, list: if isPlatformAdmin()
+        || (signedIn() && resource.data.email == authEmail())
+        || isBusinessAdminOrOwner(resource.data.businessId);
+
+      allow create: if isPlatformAdmin()
+        || (
+          signedIn()
+          && isBusinessAdminOrOwner(request.resource.data.businessId)
+          && memberId == memberDocId(request.resource.data.businessId, request.resource.data.email)
+          && request.resource.data.role in ['admin', 'staff', 'sales_rep', 'customer']
+        );
+
+      allow update: if isPlatformAdmin()
+        || (
+          signedIn()
+          && isBusinessAdminOrOwner(resource.data.businessId)
+          && memberId == memberDocId(request.resource.data.businessId, request.resource.data.email)
+          && request.resource.data.role in ['admin', 'staff', 'sales_rep', 'customer']
+        );
+
+      allow delete: if isPlatformAdmin() || isBusinessAdminOrOwner(resource.data.businessId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
